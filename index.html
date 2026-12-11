@@ -223,7 +223,10 @@ var Schedule=(function(){
    var home=cs.filter(function(c){return c.homeAway=="home"})[0],away=cs.filter(function(c){return c.homeAway=="away"})[0];
    if(!home||!away)return null;
    var st=(e.status&&e.status.type)||{};
-   return {id:e.id,start:e.date,state:st.state||"pre",detail:st.shortDetail||"",home:team(home),away:team(away)};
+   var notes=(comp.notes||[]).concat(e.notes||[]),head=notes.map(function(n){return String(n&&n.headline||"")}).join(" | ");
+   var cupFinal=/cup/i.test(head)&&/\b(final|championship)\b/i.test(head);
+   var neutral=comp.neutralSite===true||cupFinal;
+   return {id:e.id,start:e.date,state:st.state||"pre",detail:st.shortDetail||"",home:team(home),away:team(away),neutral:neutral,note:head,cup:/cup/i.test(head)};
   }).filter(Boolean).sort(function(x,y){return new Date(x.start)-new Date(y.start)});
  }
  function fetchDay(iso){
@@ -520,11 +523,12 @@ function compute(g){
  if(fa&&fb){
   var n=Math.min(fa.l5n,fb.l5n);
   F.push({k:"Momentum (last 5 margin)",v:0.2*(fa.l5m-fb.l5m)*(n/5),t:[A+" are in better recent form ("+signed(fa.l5m)+" avg margin last "+fa.l5n+").",B+" are in better recent form ("+signed(fb.l5m)+" avg margin last "+fb.l5n+")."]});
-  var ra=restPen(fa,true),rb=restPen(fb,false);
-  F.push({k:"Rest / fatigue",v:rb-ra,t:[B+" look more tired ("+restWhy(fb,false)+").",A+" look more tired ("+restWhy(fa,true)+")."]});
+  var ra=restPen(fa,!g.neutral),rb=restPen(fb,false);
+  F.push({k:"Rest / fatigue",v:rb-ra,t:[B+" look more tired ("+restWhy(fb,false)+").",A+" look more tired ("+restWhy(fa,!g.neutral)+")."]});
  }
  if(INJST=="ok"){var ia=injImpact(g.away.id),ib=injImpact(g.home.id);F.push({k:"Injuries / availability",v:ib-ia,t:[B+" are missing "+injText(g.home.id)+".",A+" are missing "+injText(g.away.id)+"."]})}
- F.push({k:"Home court",v:-2.5,t:["",B+" get home court, worth about 2.5 points."]});
+ if(g.neutral)F.push({k:"Home court",v:0,neutral:true,t:["",""]});
+ else F.push({k:"Home court",v:-2.5,t:["",B+" get home court, worth about 2.5 points."]});
  var M=0;F.forEach(function(f){M+=f.v});
  var raw=100/(1+Math.exp(-0.145*M));
  var pa=Math.round(Math.max(FLOOR,Math.min(CAP,raw)));
@@ -589,7 +593,8 @@ function buildPrompt(R){
   L.push("INJURIES "+x[0].name+": "+(l.length?l.map(function(p){var ps=PS[p.id];return p.name+" ("+p.status+(ps&&ps.ppg!=null?", "+ps.ppg.toFixed(1)+" ppg":"")+")"}).join("; "):"none listed"));
  });
  monthLines().forEach(function(l){L.push(l)});
- var U=upsetRisk(R);L.push("UPSET RISK (label from rules, not part of the percentage): "+U.level+(U.reasons.length?" - "+U.reasons.join(" "):""));
+ var U=upsetRisk(R);if(SEL.neutral)L.push("NEUTRAL SITE: no home court advantage in this game"+(SEL.note?" ("+SEL.note+")":"")+".");
+ L.push("UPSET RISK (label from rules, not part of the percentage): "+U.level+(U.reasons.length?" - "+U.reasons.join(" "):""));
  L.push("SAMPLE SIZE: about "+Math.round(R.gp)+" games played per team this season.");
  return L.join("\n");
 }
@@ -702,18 +707,19 @@ function setPowMode(m){POWMODE=m;refresh()}
 
 
 /* ---------- Upset risk (label only, does not change the probability) ---------- */
+function poss(n){return /s$/i.test(n)?n+"’":n+"’s"}
 function upsetRisk(R){
  var pickA=R.pa>=50,favN=pickA?A:B,dogN=pickA?B:A,fav=pickA?SEL.away:SEL.home;
  var fd=pickA?R.fa:R.fb,dd=pickA?R.fb:R.fa,fs=pickA?R.sa:R.sb,ds=pickA?R.sb:R.sa,gap=Math.abs(R.pa-50),it=[];
  if(gap<8)it.push([2,"Close matchup: the pick is under 58%."]);else if(gap<12)it.push([1,"Not a big edge: the favorite is under 62%."]);
- if(pickA)it.push([1,favN+" are the road team."]);
+ if(pickA&&!SEL.neutral)it.push([1,favN+" are the road team."]);
  if(fd&&(fd.b2b||fd.three4||(pickA&&fd.roadRun>=3)))it.push([1.5,favN+" are on short rest or deep into a road trip ("+restWhy(fd,pickA)+")."]);
- if(fd&&fd.l5n>=3&&fd.l5m-fs.diff>=6)it.push([1,favN+"’s recent form is far above their season level, so it may cool off."]);
+ if(fd&&fd.l5n>=3&&fd.l5m-fs.diff>=6)it.push([1,poss(favN)+" recent form is far above their season level, so it may cool off."]);
  if(dd&&dd.l5n>=3&&dd.l5m-ds.diff>=6)it.push([1,dogN+" are playing well above their season level."]);
  var unsure=injSorted(fav.id).filter(function(p){var w=statusW(p.status);return w>=0.3&&w<1&&playerValue(p)>=1.5})[0];
  if(unsure)it.push([1.5,unsure.name+" ("+unsure.status+") for "+favN+" could change before tip-off."]);
  if(R.gp<10)it.push([1,"Small sample: only about "+Math.round(R.gp)+" games played."]);
- if(fd&&fd.l5sd>=14)it.push([1,favN+"’s results swing a lot from game to game."]);
+ if(fd&&fd.l5sd>=14)it.push([1,poss(favN)+" results swing a lot from game to game."]);
  var pts=it.reduce(function(a,x){return a+x[0]},0);
  it.sort(function(a,b){return b[0]-a[0]});
  return {pts:pts,level:pts<2.5?"Low":pts<4.5?"Medium":"High",reasons:it.slice(0,3).map(function(x){return x[1]}),fav:favN};
@@ -816,7 +822,7 @@ signal:function(){
  if(!R)return '<div class="empty">'+(DATA.err?"Couldn’t load team data. Check your connection.":"Loading team data…")+'</div>';
  var pa=R.pa,pb=100-pa,pickA=pa>=50,pick=pickA?A:B,gap=Math.abs(pa-50);
  var strength=gap<4?'<span class="pill warn">Toss-up</span>':gap<10?'<span class="pill ok">Lean</span>':'<span class="pill ok">Edge</span>';
- var f=R.F.map(function(x){var c=x.v>0?"ga":"mn";return '<div>'+x.k+'</div><div class="v '+c+'"><span class="chip '+c+'">'+esc(x.v>0?SEL.away.abbr:SEL.home.abbr)+'</span>'+signed(x.v)+' pts</div>'}).join("");
+ var f=R.F.map(function(x){if(x.neutral)return '<div>'+x.k+'</div><div class="v">Neutral site · 0.0 pts</div>';var c=x.v>0?"ga":"mn";return '<div>'+x.k+'</div><div class="v '+c+'"><span class="chip '+c+'">'+esc(x.v>0?SEL.away.abbr:SEL.home.abbr)+'</span>'+signed(x.v)+' pts</div>'}).join("");
  var fav=R.F.filter(function(x){return pickA?x.v>0.2:x.v<-0.2}).sort(function(a,b){return Math.abs(b.v)-Math.abs(a.v)}).slice(0,3);
  var opp=R.F.filter(function(x){return pickA?x.v<-0.2:x.v>0.2}).sort(function(a,b){return Math.abs(b.v)-Math.abs(a.v)}).slice(0,2);
  var why=fav.map(function(x){return '<li>'+esc(x.t[x.v>0?0:1])+'</li>'}).join("")||'<li>No single factor stands out. This is close to a coin flip.</li>';
@@ -929,7 +935,7 @@ function gameRow(g){
  var live=g.state=="in",fin=g.state=="post",show=(live||fin)&&g.away.score!=null&&g.home.score!=null;
  function sc(a,b){if(!show)return"";var w=fin&&+a.score>+b.score;return '<span class="sc'+(live?' lv':'')+(w?' win':'')+'">'+esc(a.score)+'</span>'}
  var status=live?'<span class="pill warn"><span class="dot"></span>LIVE'+(g.detail?' · '+esc(g.detail):'')+'</span>':fin?'<span class="pill">'+esc(g.detail||"Final")+'</span>':"Scheduled";
- return '<div class="game"><div><b>'+logoImg(g.away)+esc(g.away.name)+sc(g.away,g.home)+' @ '+logoImg(g.home,'h')+esc(g.home.name)+sc(g.home,g.away)+'</b><small>'+when+' · '+status+'</small></div><button class="btn" onclick="pick(\''+esc(g.id)+'\')">View signal</button></div>';
+ return '<div class="game"><div><b>'+logoImg(g.away)+esc(g.away.name)+sc(g.away,g.home)+' @ '+logoImg(g.home,'h')+esc(g.home.name)+sc(g.home,g.away)+'</b><small>'+when+' · '+status+(g.cup?' · <span class="pill">NBA Cup'+(g.neutral?' · Neutral court':'')+'</span>':(g.neutral?' · <span class="pill">Neutral court</span>':''))+'</small></div><button class="btn" onclick="pick(\''+esc(g.id)+'\')">View signal</button></div>';
 }
 var LASTDAYS=null;
 function renderGames(days){
