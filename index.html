@@ -149,13 +149,14 @@ tr.hl td{background:color-mix(in srgb,var(--a) 10%,transparent)}
 var TABS=[["games","Games"],["signal","Signal"],["rankings","Rankings"],["power","Power Top 10"],["leaders","Leaders"],["standings","Standings"]];
 var SEL=null,A="Away",B="Home",CAP=70,FLOOR=30;
 var ST={},TS={},FM={},GAMES={},DATA={err:false};
-var INJ={},INJST="loading",PS={},FMDONE={},ACTIVE="",PSREQ={},ROSTER={},ROSTREQ={},POWMODE="inj",FU={};
+var USE_INJ=false,SHOW_INJ=true;/* USE_INJ=false: injuries stay out of the percentage. SHOW_INJ=true: injury report is shown for reference only. *//* simple mode: injuries are not used in the percentage */
+var INJ={},INJST="loading",PS={},FMDONE={},ACTIVE="",PSREQ={},ROSTER={},ROSTREQ={},POWMODE="full",FU={};
 var API="https://site.api.espn.com/apis/site/v2/sports/basketball/nba/";
 var STAND_URL="https://site.api.espn.com/apis/v2/sports/basketball/nba/standings";
 function $(s){return document.querySelector(s)}
 function esc(x){return String(x).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 function ord(n){var s=["th","st","nd","rd"],v=n%100;return n+(s[(v-20)%10]||s[v]||s[0])}
-function signed(v){return (v>0?"+":"")+v.toFixed(1)}
+function signed(v){var r=Math.round(v*10)/10;if(r===0)r=0;return (r>0?"+":"")+r.toFixed(1)}
 function f1(v){return v==null?"—":v.toFixed(1)}
 function f2(v){return v==null?"—":v.toFixed(2)}
 function fs(v){return v==null?"—":signed(v)}
@@ -336,17 +337,19 @@ function parseSched(id,j){
   var oid=String(op.id||(op.team&&op.team.id)||"");
   if(!st.completed){if(st.state==="pre"||!st.state)up.push({d:e.date,h:me.homeAway||"",o:oid});return}
   var ms=sc(me.score),os=sc(op.score);if(ms==null||os==null)return;
-  out.push({d:e.date,m:ms-os,o:oid,h:me.homeAway||""});
+  out.push({d:e.date,m:ms-os,pf:ms,pa:os,o:oid,h:me.homeAway||""});
  });
  out.sort(function(a,b){return new Date(a.d)-new Date(b.d)});
  up.sort(function(a,b){return new Date(a.d)-new Date(b.d)});
  out.up=up;
  return out;
 }
+var FMREQ={},SRT=0;
+function softRefresh(){clearTimeout(SRT);SRT=setTimeout(function(){refresh();if(LASTDAYS)renderGames(LASTDAYS)},250)}
 function loadForm(id){
- if(FM[id]!==undefined)return;
- FM[id]=undefined;
- getJSON(API+"teams/"+id+"/schedule").then(function(j){FM[id]=parseSched(id,j);FU[id]=FM[id].up||[]}).catch(function(){FM[id]=null}).then(function(){FMDONE[id]=1;refresh()});
+ if(FM[id]!==undefined||FMREQ[id])return;
+ FMREQ[id]=1;
+ getJSON(API+"teams/"+id+"/schedule").then(function(j){FM[id]=parseSched(id,j);FU[id]=FM[id].up||[]}).catch(function(){FM[id]=null}).then(function(){FMDONE[id]=1;softRefresh()});
 }
 
 /* ---------- Injuries (ESPN league injury report + player scoring) ---------- */
@@ -375,12 +378,12 @@ function injFor(id){
  return [];
 }
 function loadInjuries(){
- getJSON(API+"injuries").then(function(j){INJ=parseInjuries(j);INJST="ok"}).catch(function(){INJST="err"}).then(function(){if(ACTIVE==="power")ensurePowerInj();refresh()});
+ getJSON(API+"injuries").then(function(j){INJ=parseInjuries(j);INJST="ok"}).catch(function(){INJST="err"}).then(function(){if(ACTIVE==="power")ensurePowerInj();refresh();if(LASTDAYS)renderGames(LASTDAYS)});
 }
 var Q={n:0,list:[]};
 function pump(){while(Q.n<6&&Q.list.length){var j=Q.list.shift();Q.n++;j.fn().then(j.res,j.rej).then(function(){Q.n--;pump()})}}
 function limited(fn){return new Promise(function(res,rej){Q.list.push({fn:fn,res:res,rej:rej});pump()})}
-var RT=null;function refreshSoon(){if(RT)return;RT=setTimeout(function(){RT=null;refresh()},120)}
+var RT=null;function refreshSoon(){if(RT)return;RT=setTimeout(function(){RT=null;refresh();if(LASTDAYS)renderGames(LASTDAYS)},120)}
 var OVERVIEW="https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/";
 var DBG={ov:"",st:""};
 function numv(x){if(typeof x==="number")return isNaN(x)?null:x;var v=parseFloat(String(x==null?"":x).replace(/[^\d.\-]/g,""));return isNaN(v)?null:v}
@@ -468,7 +471,7 @@ function loadRoster(tid,lite){
 }
 function ensureLeaders(){if(!SEL)return;loadRoster(SEL.away.id);loadRoster(SEL.home.id)}
 function ensurePowerInj(){
- if(INJST!=="ok"||POW.injStarted)return;
+ if(!USE_INJ||INJST!=="ok"||POW.injStarted)return;
  POW.injStarted=true;
  Object.keys(INJ).filter(function(k){return /^\d+$/.test(k)}).forEach(function(k){INJ[k].forEach(function(p){if(p.id)loadPlayer(p.id)});if(INJ[k].some(function(p){return !p.id}))loadRoster(k,true)});
 }
@@ -489,7 +492,7 @@ function derive(id,startISO){
  var all=FM[id];if(!all)return null;
  var t0=new Date(startISO).getTime();
  var g=all.filter(function(x){return new Date(x.d).getTime()<t0});
- if(!g.length)return {form:"",l5m:0,l5n:0,l5sd:0,streak:0,b2b:false,three4:false,roadRun:0};
+ if(!g.length)return {form:"",l5m:0,l5n:0,l5sd:0,streak:0,b2b:false,three4:false,roadRun:0,l5o:null,l5d:null,last:null,hn:0,rn:0,hm:0,rm:0};
  var l5=g.slice(-5),sum=0;l5.forEach(function(x){sum+=x.m});
  var mean=sum/l5.length,sd=Math.sqrt(l5.reduce(function(a,x){return a+Math.pow(x.m-mean,2)},0)/l5.length);
  var st=0;for(var i=g.length-1;i>=0;i--){var w=g[i].m>0?1:-1;if(!st)st=w;else if((st>0)==(w>0))st+=w;else break}
@@ -497,10 +500,14 @@ function derive(id,startISO){
  var days=dayDiff(last,game);
  var in3=g.filter(function(x){var d=dayDiff(etDate(new Date(x.d)),game);return d>=1&&d<=3}).length;
  var run=0;for(var k=g.length-1;k>=0&&g[k].h==="away";k--)run++;
- return {form:l5.map(function(x){return x.m>0?"W":"L"}).join(""),l5m:mean,l5n:l5.length,l5sd:l5.length>=3?sd:0,streak:st,b2b:days===1,three4:in3>=2,roadRun:run};
+ var po=l5.filter(function(x){return x.pf!=null&&x.pa!=null}),l5o=po.length?po.reduce(function(a,x){return a+x.pf},0)/po.length:null,l5d=po.length?po.reduce(function(a,x){return a+x.pa},0)/po.length:null;
+ var hg=g.filter(function(x){return x.h==="home"}),rg=g.filter(function(x){return x.h==="away"});
+ function avgM(a){return a.length?a.reduce(function(s,x){return s+x.m},0)/a.length:0}
+ var lg=g[g.length-1];
+ return {form:l5.map(function(x){return x.m>0?"W":"L"}).join(""),l5m:mean,l5n:l5.length,l5sd:l5.length>=3?sd:0,streak:st,b2b:days===1,three4:in3>=2,roadRun:run,l5o:l5o,l5d:l5d,last:{m:lg.m,h:lg.h},hn:hg.length,rn:rg.length,hm:avgM(hg),rm:avgM(rg)};
 }
 function loadData(){
- setTag("Loading stats…");loadInjuries();
+ setTag("Loading stats…");if(SHOW_INJ||USE_INJ)loadInjuries();
  getJSON(STAND_URL).then(function(j){
   ST=parseStandings(j);refresh();Object.keys(ST).forEach(loadForm);
   var ids=Object.keys(ST);
@@ -514,6 +521,15 @@ function setTag(t){var e=$("#datatag");if(e)e.textContent=t}
 // A = away team, B = home team. Every factor is expected-margin points from A's side (+ favors A).
 function restPen(d,away){if(!d)return 0;return Math.min(2.5,(d.b2b?1.8:0)+(d.three4?0.7:0)+(away&&d.roadRun>=3?0.5:0))}
 function restWhy(d,away){var r=[];if(d.b2b)r.push("back-to-back");if(d.three4)r.push("3rd game in 4 nights");if(away&&d.roadRun>=3)r.push("4th straight road game");return r.join(", ")||"short rest"}
+/* Home/road split: how much better each team is at home than on the road, compared with the league norm (about 5 points).
+   Shrunk for small samples, halved, and capped at +/-1.5 points so it can only nudge the fixed home court value. */
+var SPLIT_NORM=5,SPLIT_CAP=1.5;
+function splitDev(d){var n=Math.min(d.hn,d.rn),sh=n/(n+10);return ((d.hm-d.rm)-SPLIT_NORM)*sh}
+function splitAdj(fa,fb){
+ var e=-0.5*(splitDev(fa)+splitDev(fb)),v=0.5*e;
+ return Math.max(-SPLIT_CAP,Math.min(SPLIT_CAP,v));
+}
+function offdef(d){return (d&&d.l5o!=null&&d.l5d!=null)?" Scored "+d.l5o.toFixed(1)+", allowed "+d.l5d.toFixed(1)+" per game.":""}
 function compute(g){
  var sa=ST[g.away.id],sb=ST[g.home.id];if(!sa||!sb)return null;
  var fa=derive(g.away.id,g.start),fb=derive(g.home.id,g.start);
@@ -522,13 +538,17 @@ function compute(g){
  F.push({k:"Net rating gap",v:r*(sa.diff-sb.diff),t:[A+" have the stronger scoring margin ("+signed(sa.diff)+" vs "+signed(sb.diff)+" per game).",B+" have the stronger scoring margin ("+signed(sb.diff)+" vs "+signed(sa.diff)+" per game)."]});
  if(fa&&fb){
   var n=Math.min(fa.l5n,fb.l5n);
-  F.push({k:"Momentum (last 5 margin)",v:0.2*(fa.l5m-fb.l5m)*(n/5),t:[A+" are in better recent form ("+signed(fa.l5m)+" avg margin last "+fa.l5n+").",B+" are in better recent form ("+signed(fb.l5m)+" avg margin last "+fb.l5n+")."]});
+  F.push({k:"Momentum (last 5 margin)",v:0.2*(fa.l5m-fb.l5m)*(n/5),t:[A+" are in better recent form ("+signed(fa.l5m)+" avg margin last "+fa.l5n+")."+offdef(fa),B+" are in better recent form ("+signed(fb.l5m)+" avg margin last "+fb.l5n+")."+offdef(fb)]});
   var ra=restPen(fa,!g.neutral),rb=restPen(fb,false);
   F.push({k:"Rest / fatigue",v:rb-ra,t:[B+" look more tired ("+restWhy(fb,false)+").",A+" look more tired ("+restWhy(fa,!g.neutral)+")."]});
  }
- if(INJST=="ok"){var ia=injImpact(g.away.id),ib=injImpact(g.home.id);F.push({k:"Injuries / availability",v:ib-ia,t:[B+" are missing "+injText(g.home.id)+".",A+" are missing "+injText(g.away.id)+"."]})}
+ if(USE_INJ&&INJST=="ok"){var ia=injImpact(g.away.id),ib=injImpact(g.home.id);F.push({k:"Injuries / availability",v:ib-ia,t:[B+" are missing "+injText(g.home.id)+".",A+" are missing "+injText(g.away.id)+"."]})}
  if(g.neutral)F.push({k:"Home court",v:0,neutral:true,t:["",""]});
  else F.push({k:"Home court",v:-2.5,t:["",B+" get home court, worth about 2.5 points."]});
+ if(!g.neutral&&fa&&fb&&fa.hn>=4&&fa.rn>=4&&fb.hn>=4&&fb.rn>=4){
+  var sp=splitAdj(fa,fb);
+  F.push({k:"Home / road record",v:sp,t:[A+" travel better ("+signed(fa.rm)+" avg margin on the road vs "+B+" "+signed(fb.hm)+" at home).",B+" are stronger at home ("+signed(fb.hm)+" avg margin at home vs "+A+" "+signed(fa.rm)+" on the road)."],small:true});
+ }
  var M=0;F.forEach(function(f){M+=f.v});
  var raw=100/(1+Math.exp(-0.145*M));
  var pa=Math.round(Math.max(FLOOR,Math.min(CAP,raw)));
@@ -549,7 +569,7 @@ var PROV={
   call:function(k,m,pr){return fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json","x-api-key":k,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model:m,max_tokens:1024,system:AI_SYS,messages:[{role:"user",content:pr}]})})},
   text:function(j){return (j.content||[]).filter(function(b){return b.type==="text"}).map(function(b){return b.text}).join("\n").trim()}}
 };
-var AI_SYS="You are an NBA analyst giving a second opinion on one matchup. Use ONLY the data provided and do not invent stats, injuries or news. The signal comes from a simple formula (net rating gap, last-5 form, rest, injuries, home court) and is capped between 30% and 70%. Early in the season samples are small, so say so when it matters. Reply with short bullets in this format: **Read** (2 sentences on who has the edge and how big), **Why** (3 bullets), **Risks** (2 to 3 bullets), **Check before tip-off** (2 bullets). Do not guarantee outcomes and do not suggest bet sizes. Keep it under 180 words.";
+var AI_SYS="You are an NBA analyst giving a second opinion on one matchup. Use ONLY the data provided and do not invent stats, injuries or news. The signal comes from a simple formula (net rating gap, last-5 form, rest, home court and home/road record; injuries are deliberately not used) and is capped between 30% and 70%. Early in the season samples are small, so say so when it matters. Reply with short bullets in this format: **Read** (2 sentences on who has the edge and how big), **Why** (3 bullets), **Risks** (2 to 3 bullets), **Check before tip-off** (2 bullets). Do not guarantee outcomes and do not suggest bet sizes. Keep it under 180 words.";
 function lsGet(k){try{return localStorage.getItem(k)||""}catch(e){return ""}}
 function lsSet(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}}
 function lsDel(k){try{localStorage.removeItem(k)}catch(e){}}
@@ -588,7 +608,7 @@ function buildPrompt(R){
  L.push("FORM: "+fm(R.fa,a.name)+" | "+fm(R.fb,b.name));
  L.push("TEAM STATS (value, league rank) "+a.name+" vs "+b.name+":");
  M_HEAD.concat(M_STATS).forEach(function(m){L.push("- "+m[0]+": "+m[3](gv(a.id,m[1]))+" ("+rk(a.id,m)+") vs "+m[3](gv(b.id,m[1]))+" ("+rk(b.id,m)+")")});
- [[a,a.id],[b,b.id]].forEach(function(x){
+ if(USE_INJ)[[a,a.id],[b,b.id]].forEach(function(x){
   var l=injSorted(x[1]).slice(0,6);
   L.push("INJURIES "+x[0].name+": "+(l.length?l.map(function(p){var ps=PS[p.id];return p.name+" ("+p.status+(ps&&ps.ppg!=null?", "+ps.ppg.toFixed(1)+" ppg":"")+")"}).join("; "):"none listed"));
  });
@@ -716,13 +736,38 @@ function upsetRisk(R){
  if(fd&&(fd.b2b||fd.three4||(pickA&&fd.roadRun>=3)))it.push([1.5,favN+" are on short rest or deep into a road trip ("+restWhy(fd,pickA)+")."]);
  if(fd&&fd.l5n>=3&&fd.l5m-fs.diff>=6)it.push([1,poss(favN)+" recent form is far above their season level, so it may cool off."]);
  if(dd&&dd.l5n>=3&&dd.l5m-ds.diff>=6)it.push([1,dogN+" are playing well above their season level."]);
- var unsure=injSorted(fav.id).filter(function(p){var w=statusW(p.status);return w>=0.3&&w<1&&playerValue(p)>=1.5})[0];
+ var unsure=!USE_INJ?undefined:injSorted(fav.id).filter(function(p){var w=statusW(p.status);return w>=0.3&&w<1&&playerValue(p)>=1.5})[0];
  if(unsure)it.push([1.5,unsure.name+" ("+unsure.status+") for "+favN+" could change before tip-off."]);
  if(R.gp<10)it.push([1,"Small sample: only about "+Math.round(R.gp)+" games played."]);
  if(fd&&fd.l5sd>=14)it.push([1,poss(favN)+" results swing a lot from game to game."]);
  var pts=it.reduce(function(a,x){return a+x[0]},0);
  it.sort(function(a,b){return b[0]-a[0]});
  return {pts:pts,level:pts<2.5?"Low":pts<4.5?"Medium":"High",reasons:it.slice(0,3).map(function(x){return x[1]}),fav:favN};
+}
+/* ---------- Key player (star) injury check: warning only, never part of the percentage ---------- */
+var STAR_PPG=18;
+function starList(tid){
+ return injFor(tid).slice(0,8).filter(function(p){var ps=p.id?PS[p.id]:undefined;return ps&&ps.ppg!=null&&ps.ppg>=STAR_PPG}).map(function(p){return {name:p.name,status:p.status,ppg:PS[p.id].ppg}});
+}
+/* "clear" = checked and no star listed; "star" = star listed; "pending" = not known yet (no badge until known) */
+function starState(tid){
+ if(INJST==="err")return "pending";
+ if(INJST!=="ok")return "pending";
+ var l=injFor(tid).slice(0,8);
+ if(!l.length)return "clear";
+ loadTeamPlayers(tid);
+ var pend=false;
+ l.forEach(function(p){if(!p.id){pend=true;return}var ps=PS[p.id];if(ps===undefined||ps===null)pend=true});
+ if(starList(tid).length)return "star";
+ return pend?"pending":"clear";
+}
+function starWarnHtml(R){
+ var rows=[],favA=R.pa>=50;
+ [[SEL.away,A,true],[SEL.home,B,false]].forEach(function(x){
+  starList(x[0].id).forEach(function(p){rows.push('<li><b>'+esc(p.name)+'</b> ('+esc(p.status)+', '+p.ppg.toFixed(1)+' ppg) for '+esc(x[1])+(x[2]===favA?' (the pick)':'')+'</li>')});
+ });
+ if(!rows.length)return "";
+ return '<div class="sec">Key player warning</div><div class="ai"><h4><span class="pill warn">Check the news</span></h4><ul>'+rows.join("")+'</ul><div class="note" style="margin:6px 0 0">A key player is on the injury list. This is a warning only. It does not change the percentage. The Strong pick badge is not shown while the picked team has one.</div></div>';
 }
 function upsetHtml(R){
  var U=upsetRisk(R),cls=U.level==="Low"?"ok":U.level==="Medium"?"warn":"bad";
@@ -791,7 +836,9 @@ function momCard(name,d){
  if(d===null||!d.form)return '<div><b>'+esc(name)+'</b><small>Form not available yet</small></div>';
  var w=(d.form.match(/W/g)||[]).length,hot=w>=4||d.streak>=3,cold=w<=1||d.streak<=-3;
  var pill=hot?'<span class="pill ok">Hot</span>':cold?'<span class="pill bad">Cold</span>':'<span class="pill warn">Mixed</span>';
- return '<div><b>'+esc(name)+'</b> '+pill+'<small>Last '+d.l5n+' · '+Math.abs(d.streak)+'-game streak '+(d.streak>0?"W":"L")+'</small>'+form(d.form)+'</div>';
+ var od=(d.l5o!=null&&d.l5d!=null)?'<br>Last '+d.l5n+': scored '+d.l5o.toFixed(1)+' · allowed '+d.l5d.toFixed(1):'';
+ var lg=d.last?'<br>Last game: '+(d.last.m>0?'W':'L')+' by '+Math.abs(d.last.m)+' ('+(d.last.h==="home"?'home':'away')+')':'';
+ return '<div><b>'+esc(name)+'</b> '+pill+'<small>Last '+d.l5n+' · '+Math.abs(d.streak)+'-game streak '+(d.streak>0?"W":"L")+od+lg+'</small>'+form(d.form)+'</div>';
 }
 function shortName(n){var p=String(n).trim().split(/\s+/);return p.length<2?String(n):p[0].charAt(0)+". "+p.slice(1).join(" ")}
 function emptyPick(){return '<div class="empty">Pick a game in the Games tab first.</div>'}
@@ -822,13 +869,14 @@ signal:function(){
  if(!R)return '<div class="empty">'+(DATA.err?"Couldn’t load team data. Check your connection.":"Loading team data…")+'</div>';
  var pa=R.pa,pb=100-pa,pickA=pa>=50,pick=pickA?A:B,gap=Math.abs(pa-50);
  var strength=gap<4?'<span class="pill warn">Toss-up</span>':gap<10?'<span class="pill ok">Lean</span>':'<span class="pill ok">Edge</span>';
- var f=R.F.map(function(x){if(x.neutral)return '<div>'+x.k+'</div><div class="v">Neutral site · 0.0 pts</div>';var c=x.v>0?"ga":"mn";return '<div>'+x.k+'</div><div class="v '+c+'"><span class="chip '+c+'">'+esc(x.v>0?SEL.away.abbr:SEL.home.abbr)+'</span>'+signed(x.v)+' pts</div>'}).join("");
+ var f=R.F.map(function(x){if(x.neutral)return '<div>'+x.k+'</div><div class="v">Neutral site · 0.0 pts</div>';if(Math.abs(x.v)<0.05)return '<div>'+x.k+'</div><div class="v">0.0 pts</div>';var c=x.v>0?"ga":"mn";return '<div>'+x.k+'</div><div class="v '+c+'"><span class="chip '+c+'">'+esc(x.v>0?SEL.away.abbr:SEL.home.abbr)+'</span>'+signed(x.v)+' pts</div>'}).join("");
  var fav=R.F.filter(function(x){return pickA?x.v>0.2:x.v<-0.2}).sort(function(a,b){return Math.abs(b.v)-Math.abs(a.v)}).slice(0,3);
  var opp=R.F.filter(function(x){return pickA?x.v<-0.2:x.v>0.2}).sort(function(a,b){return Math.abs(b.v)-Math.abs(a.v)}).slice(0,2);
  var why=fav.map(function(x){return '<li>'+esc(x.t[x.v>0?0:1])+'</li>'}).join("")||'<li>No single factor stands out. This is close to a coin flip.</li>';
  var risks=opp.map(function(x){return '<li>'+esc(x.t[x.v>0?0:1])+'</li>'}).join("");
  if(R.gp<20)risks+='<li>Only about '+Math.round(R.gp)+' games played, so ratings are pulled toward average.</li>';
- if(INJST=="err")risks+='<li>Injury report could not load, so injuries are not in this number.</li>';
+ if(!USE_INJ)risks+='<li>Injuries are not part of this number. Check the injury news yourself before tip-off.</li>';
+ else if(INJST=="err")risks+='<li>Injury report could not load, so injuries are not in this number.</li>';
  else if(INJST=="loading")risks+='<li>Injury report is still loading.</li>';
  else risks+='<li>Injury statuses can change before tip-off. Check again close to game time.</li>';
  var starAlert='';
@@ -839,9 +887,9 @@ signal:function(){
  '<div class="prob"><div class="pa" style="width:'+pa+'%">'+pa+'%</div><div class="pb">'+pb+'%</div></div>'+
  '<div class="cap"><span style="left:'+FLOOR+'%">'+FLOOR+'% floor</span><span style="left:'+CAP+'%">'+CAP+'% cap</span></div>'+
  '<div class="pick"><div><b>Pick: '+esc(pick)+'</b><br><small style="color:var(--muted)">Expected margin '+esc(R.M>0?A:B)+' by '+edge.toFixed(1)+' · win probability '+Math.max(pa,pb)+'% · max '+CAP+'%</small></div>'+strength+'</div>'+
- upsetHtml(R)+
+ upsetHtml(R)+starWarnHtml(R)+
  '<div class="sec">Momentum</div><div class="mom">'+momCard(A,R.fa===null&&FM[SEL.away.id]===undefined?undefined:R.fa)+momCard(B,R.fb===null&&FM[SEL.home.id]===undefined?undefined:R.fb)+'</div>'+
- '<div class="sec">Injury report</div><div class="mom">'+injCard(A,SEL.away.id)+injCard(B,SEL.home.id)+'</div>'+
+ ((USE_INJ||SHOW_INJ)?'<div class="sec">Injury report</div>'+(USE_INJ?'':'<div class="note" style="margin:0 0 6px">For reference only. Injuries are not used in the percentage.</div>')+'<div class="mom">'+injCard(A,SEL.away.id)+injCard(B,SEL.home.id)+'</div>':'')+
  monthHtml()+
  '<div class="sec">What moved the number</div><div class="leg"><span><i class="dot" style="background:var(--ok)"></i>+ green favors '+esc(A)+'</span><span><i class="dot" style="background:var(--bad)"></i>− red favors '+esc(B)+'</span></div><div class="fac">'+f+'</div>'+
  '<div class="sec">Matchup read</div><div class="ai"><h4>Why '+esc(pick)+'?</h4><ul>'+why+'</ul><b>Risks</b><ul>'+risks+'</ul></div>'+
@@ -868,7 +916,8 @@ power:function(){
  var ids={};Object.keys(INJ).filter(function(k){return /^\d+$/.test(k)}).forEach(function(k){INJ[k].forEach(function(p){ids[p.id]=1})});
  var total=Object.keys(ids).length,loaded=Object.keys(ids).filter(function(i){return PS[i]!==undefined}).length;
  var prog=(inj&&total&&loaded<total)?'<div class="note">Loading injured players’ stats… '+loaded+' of '+total+'. Rankings update as they load.</div>':'';
- var toggle='<div class="airow"><button class="btn'+(inj?'':' btn2')+'" onclick="setPowMode(\'inj\')">With injuries</button><button class="btn'+(inj?' btn2':'')+'" onclick="setPowMode(\'full\')">Full strength</button></div>';
+var toggle='<div class="airow"><button class="btn'+(inj?'':' btn2')+'" onclick="setPowMode(\'inj\')">With injuries</button><button class="btn'+(inj?' btn2':'')+'" onclick="setPowMode(\'full\')">Full strength</button></div>';
+ if(!USE_INJ)toggle='';
  var note=inj?'Tonight’s strength: power minus the estimated impact of injured players (about 60% of their scoring-based value). The last column shows the points lost. Injury statuses change often, so check again near tip-off.':
   'Full strength: opponent-adjusted scoring margin (70%) plus last 10 form (30%), pulled toward average while teams have few games. '+(POW.hasPrev?'Move compares with the last day you opened the app.':'Move starts showing tomorrow, once there is a previous day to compare with.');
  if(POWMODE==="inj"&&INJST!=="ok")note='Injury report is '+(INJST==="err"?'unavailable':'still loading')+', so this is the full-strength ranking.';
@@ -928,6 +977,40 @@ function pick(id){
 }
 
 /* ---------- Games tab ---------- */
+/* ---------- Strong pick badge (shown on the Games list, no need to open the game) ---------- */
+var STRONG_MIN=65;
+function strongPick(g){
+ if(!g||g.state!=="pre"||!ST[g.away.id]||!ST[g.home.id])return null;
+ var sS=SEL,sA=A,sB=B,out=null;
+ try{
+  SEL=g;A=g.away.name;B=g.home.name;
+  var R=compute(g);
+  if(R&&R.fa&&R.fb&&R.fa.form&&R.fb.form){
+   var pickA=R.pa>=50,prob=pickA?R.pa:100-R.pa;
+   var fd=pickA?R.fa:R.fb,dd=pickA?R.fb:R.fa,fs=pickA?R.sa:R.sb,ds=pickA?R.sb:R.sa;
+   var net=R.F[0]?R.F[0].v:0,U=upsetRisk(R);
+   var ok=prob>=STRONG_MIN&&U.level==="Low"&&R.gp>=20
+     &&(pickA?net>0:net<0)
+     &&fd.l5m>=0&&fd.l5m>dd.l5m
+     &&fd.l5sd<14
+     &&restPen(fd,pickA&&!g.neutral)<0.5;
+   if(ok&&starState(pickA?g.away.id:g.home.id)!=="clear")ok=false;
+   if(ok){
+    var why=["season margin "+signed(fs.diff)+" vs "+signed(ds.diff),"last 5 "+signed(fd.l5m)+" vs "+signed(dd.l5m)];
+    if(!pickA&&!g.neutral)why.push("home court");
+    if(restPen(dd,!pickA&&!g.neutral)>=1)why.push("opponent on short rest");
+    out={name:pickA?g.away.name:g.home.name,prob:prob,why:why};
+   }
+  }
+ }catch(e){out=null}
+ SEL=sS;A=sA;B=sB;
+ return out;
+}
+
+function strongHtml(g){
+ var sp=strongPick(g);if(!sp)return "";
+ return '<small style="margin-top:6px"><span class="pill ok">★ Strong pick · '+esc(sp.name)+' '+sp.prob+'%</span><br>'+esc(sp.why.join(" · "))+'</small>';
+}
 function gameRow(g){
  GAMES[g.id]=g;
  var t=new Date(g.start);
@@ -935,11 +1018,12 @@ function gameRow(g){
  var live=g.state=="in",fin=g.state=="post",show=(live||fin)&&g.away.score!=null&&g.home.score!=null;
  function sc(a,b){if(!show)return"";var w=fin&&+a.score>+b.score;return '<span class="sc'+(live?' lv':'')+(w?' win':'')+'">'+esc(a.score)+'</span>'}
  var status=live?'<span class="pill warn"><span class="dot"></span>LIVE'+(g.detail?' · '+esc(g.detail):'')+'</span>':fin?'<span class="pill">'+esc(g.detail||"Final")+'</span>':"Scheduled";
- return '<div class="game"><div><b>'+logoImg(g.away)+esc(g.away.name)+sc(g.away,g.home)+' @ '+logoImg(g.home,'h')+esc(g.home.name)+sc(g.home,g.away)+'</b><small>'+when+' · '+status+(g.cup?' · <span class="pill">NBA Cup'+(g.neutral?' · Neutral court':'')+'</span>':(g.neutral?' · <span class="pill">Neutral court</span>':''))+'</small></div><button class="btn" onclick="pick(\''+esc(g.id)+'\')">View signal</button></div>';
+ return '<div class="game"><div><b>'+logoImg(g.away)+esc(g.away.name)+sc(g.away,g.home)+' @ '+logoImg(g.home,'h')+esc(g.home.name)+sc(g.home,g.away)+'</b><small>'+when+' · '+status+(g.cup?' · <span class="pill">NBA Cup'+(g.neutral?' · Neutral court':'')+'</span>':(g.neutral?' · <span class="pill">Neutral court</span>':''))+'</small>'+strongHtml(g)+'</div><button class="btn" onclick="pick(\''+esc(g.id)+'\')">View signal</button></div>';
 }
 var LASTDAYS=null;
+function prefetchForm(days){days.forEach(function(d){d.games.forEach(function(g){if(g.state==="pre"){loadForm(g.away.id);loadForm(g.home.id)}})})}
 function renderGames(days){
- LASTDAYS=days;
+ LASTDAYS=days;setTimeout(function(){prefetchForm(days)},0);
  var box=$("#games-box");
  box.innerHTML=days.map(function(d){
   var dt=new Date(d.date+"T12:00:00Z").toLocaleDateString([],{weekday:"short",month:"short",day:"numeric",timeZone:"UTC"});
@@ -1003,6 +1087,21 @@ go(VIEWS[h]?h:"games");
  });
  window.addEventListener("appinstalled",function(){if(btn)btn.remove()});
 })();
+</script>
+<div id="ver" style="text-align:center;font:12px system-ui;color:var(--muted);padding:18px 12px 28px">
+ Version v5.2 · strong pick badge · key player warning · simple mode (no injuries) · home/road record
+ <br><button class="btn btn2" style="margin-top:8px" onclick="forceUpdate()">Update app</button>
+</div>
+<script>
+function forceUpdate(){
+ var done=function(){location.reload()};
+ try{
+  var p=[];
+  if(window.caches)p.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k)}))}));
+  if(navigator.serviceWorker)p.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))}));
+  Promise.all(p).then(done,done);
+ }catch(e){done()}
+}
 </script>
 </body>
 </html>
